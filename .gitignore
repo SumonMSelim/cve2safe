@@ -1,0 +1,14 @@
+.venv/
+.zcode/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+cdk.out/
+cdk.context.json
+*.png
+!docs/assets/*.png
+.DS_Store
+stress/transcripts/raw/
+.streamlit/
+docs/SUBMISSION.md
