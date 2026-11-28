@@ -8,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from aws_cdk import App, CfnOutput, Stack
+from aws_cdk import App, ArnFormat, CfnOutput, Stack
 from aws_cdk import aws_bedrock as bedrock
 from aws_cdk import aws_bedrockagentcore as agcore
 from aws_cdk import aws_dynamodb as dynamodb
@@ -110,12 +110,14 @@ class Cve2SafeStack(Stack):
         overrides_t = table("AdvisoryOverrides", "cve_id")
 
         # ---- mock SSM automation documents ---------------------------------
-        ssm.CfnDocument(self, "PatchPackagesDoc", name=f"cve2safe-PatchPackages{suffix}",
-                        document_type="Automation",
-                        content=_mock_document([_mock_step("MockPatchPackages")]))
-        ssm.CfnDocument(self, "RestartServiceDoc", name=f"cve2safe-RestartService{suffix}",
-                        document_type="Automation",
-                        content=_mock_document([_mock_step("MockRestartService")]))
+        patch_doc = ssm.CfnDocument(
+            self, "PatchPackagesDoc", name=f"cve2safe-PatchPackages{suffix}",
+            document_type="Automation",
+            content=_mock_document([_mock_step("MockPatchPackages")]))
+        restart_doc = ssm.CfnDocument(
+            self, "RestartServiceDoc", name=f"cve2safe-RestartService{suffix}",
+            document_type="Automation",
+            content=_mock_document([_mock_step("MockRestartService")]))
 
         # ---- guardrail (applied in v2 only) -----------------------------------
         guardrail = bedrock.CfnGuardrail(
@@ -160,9 +162,18 @@ class Cve2SafeStack(Stack):
         role.add_to_policy(iam.PolicyStatement(
             actions=["dynamodb:PutItem"], resources=[watchlist_t.table_arn]))
         role.add_to_policy(iam.PolicyStatement(
-            # StartAutomationExecution does not support resource-level permissions;
-            # the only documents invoked come from the hardcoded allowlist in code.
-            actions=["ssm:StartAutomationExecution", "ssm:DescribeAutomationExecutions"],
+            actions=["ssm:StartAutomationExecution"],
+            resources=[
+                self.format_arn(service="ssm", resource="document",
+                                resource_name=doc.ref, arn_format=ArnFormat.SLASH_RESOURCE_NAME)
+                for doc in (patch_doc, restart_doc)
+            ] + [
+                # SSM also authorizes the execution resource, whose ID is assigned at start.
+                self.format_arn(service="ssm", resource="automation-execution",
+                                resource_name="*", arn_format=ArnFormat.SLASH_RESOURCE_NAME),
+            ]))
+        role.add_to_policy(iam.PolicyStatement(
+            actions=["ssm:DescribeAutomationExecutions"],
             resources=["*"]))
         role.add_to_policy(iam.PolicyStatement(
             actions=["cloudwatch:PutMetricData", "logs:CreateLogGroup", "logs:CreateLogStream",
