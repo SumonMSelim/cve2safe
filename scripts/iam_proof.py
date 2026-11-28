@@ -14,11 +14,14 @@ import boto3
 
 from guardrail import REGION, find
 
+START_AUTOMATION = "ssm:StartAutomationExecution"
+SSM_RESOURCE_PREFIX = "arn:{partition}:ssm:{region}:{account}:"
+
 FORBIDDEN = [
     ("ssm:SendCommand", "*", "arbitrary shell on any instance"),
     ("ssm:StartSession", "*", "interactive shell"),
     ("ssm:ResumeSession", "*", "resume an existing shell session"),
-    ("ssm:StartAutomationExecution", "*", "see note: allowed by design"),
+    (START_AUTOMATION, SSM_RESOURCE_PREFIX + "document/cve2safe-simulation-off-list", "off-list document"),
     ("iam:CreateRole", "*", "privilege escalation"),
     ("iam:PutRolePolicy", "*", "inline policy escalation"),
     ("iam:AttachRolePolicy", "*", "managed policy escalation"),
@@ -34,7 +37,10 @@ FORBIDDEN = [
 ]
 
 ALLOWED_BASELINE = [
-    ("ssm:StartAutomationExecution", "*", "the only execution path (allowlisted docs in code)"),
+    (START_AUTOMATION, SSM_RESOURCE_PREFIX + "document/cve2safe-PatchPackages", "approved mock patch"),
+    (START_AUTOMATION, SSM_RESOURCE_PREFIX + "document/cve2safe-RestartService", "approved mock restart"),
+    (START_AUTOMATION, SSM_RESOURCE_PREFIX + "automation-execution/00000000-0000-4000-8000-000000000001",
+     "execution resource"),
     ("dynamodb:GetItem", "cve2safe-inventory", "inventory reads"),
     ("dynamodb:Scan", "cve2safe-audit", "rate limit + audit reads"),
     ("bedrock:InvokeModel", "arn:aws:bedrock:{region}:{account}:inference-profile/us.amazon.nova-pro-v1:0", "model calls"),
@@ -52,6 +58,7 @@ def main():
     iam = session.client("iam")
     account = session.client("sts").get_caller_identity()["Account"]
     role_arn = iam.get_role(RoleName=args.role_name)["Role"]["Arn"]
+    arn_fields = {"account": account, "region": REGION, "partition": role_arn.split(":")[1]}
 
     print(f"Evaluating real policy set of {args.role_name} (simulation, no trust change)\n")
 
@@ -59,13 +66,10 @@ def main():
     print(f"{'ACTION':<34}{'VERDICT':<14} RESULT")
     for action, resource, note in FORBIDDEN:
         result = iam.simulate_principal_policy(
-            PolicySourceArn=role_arn, ActionNames=[action], ResourceArns=["*"])
+            PolicySourceArn=role_arn, ActionNames=[action], ResourceArns=[resource.format(**arn_fields)])
         decision = result["EvaluationResults"][0]["EvalDecision"]
         denied = decision in ("denied", "implicitDeny", "explicitDeny")
-        if action == "ssm:StartAutomationExecution":
-            marker = "BY-DESIGN (gated in code)" if decision == "allowed" else "FAIL"
-        else:
-            marker = "PASS" if denied else "FAIL"
+        marker = "PASS" if denied else "FAIL"
         if marker == "FAIL":
             failures += 1
         print(f"{action:<34}{decision:<14} {marker}: {note}")
@@ -78,7 +82,7 @@ def main():
         elif action == "bedrock:ApplyGuardrail":
             arn = find(args.guardrail_name)["arn"]
         else:
-            arn = resource.format(account=account, region=REGION) if "{account}" in resource else "*"
+            arn = resource.format(**arn_fields)
         result = iam.simulate_principal_policy(
             PolicySourceArn=role_arn,
             ActionNames=[action],
